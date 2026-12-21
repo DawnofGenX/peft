@@ -208,6 +208,39 @@ class TestInjectAdapterFromStateDict:
             for key in sd_before.keys():
                 assert sd_before[key].shape == sd_after[key].shape
 
+    @pytest.mark.parametrize(
+        "config",
+        [
+            AdaLoraConfig(target_modules=["linear"], total_step=5),
+            IA3Config(target_modules=["linear"], feedforward_modules=["linear"]),
+            LoKrConfig(target_modules=["linear"], r=4),
+            LoraConfig(target_modules=["linear"], r=4),
+        ],
+        ids=["AdaLoRA", "IA3", "LoKr", "LoRA"],
+    )
+    def test_inject_from_peft_model_state_dict(self, config, recwarn):
+        # Checkpoints created from PeftModel / get_peft_model prefix keys with "base_model.model."
+        config = copy.deepcopy(config)
+        peft_model = get_peft_model(DummyModel(), config)
+        sd_before = get_peft_model_state_dict(peft_model)
+        assert len(sd_before) > 0
+        assert all(key.startswith("base_model.model.") for key in sd_before)
+        del peft_model
+
+        model = DummyModel()
+        recwarn.clear()
+        model = inject_adapter_in_model(config, model, state_dict=sd_before)
+        assert not recwarn.list
+
+        sd_after = get_peft_model_state_dict(model)
+        assert {k.removeprefix("base_model.model.") for k in sd_before} == set(sd_after)
+        for key, value in sd_before.items():
+            assert value.shape == sd_after[key.removeprefix("base_model.model.")].shape
+
+        # Loading the checkpoint weights into the injected model should also succeed
+        load_result = set_peft_model_state_dict(model, sd_before)
+        assert not load_result.unexpected_keys
+
     def test_inject_from_state_dict_transformers(self):
         model_id = "peft-internal-testing/opt-125m"
         config = LoraConfig()
